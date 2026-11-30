@@ -4,11 +4,82 @@ import json
 import logging
 import matplotlib.pyplot as plt
 import seaborn as sns
-from statsmodels.distributions.copula.api import (
-    GaussianCopula, ClaytonCopula, FrankCopula, GumbelCopula)
 from actsim.utils.utils import timing_decorator
 from actstats import actuarial as act
 # from functools import cached_property # consider adding cached property
+
+_SUPPORTED_COPULAS = ('gaussian', 'frank', 'gumbel', 'clayton')
+
+# Uniforms are kept strictly inside (0, 1) before inverse-CDF transforms so
+# that unbounded severity distributions never return +/- inf.
+_U_EPS = 1e-15
+
+
+def _clip_unit(u):
+    return np.clip(u, _U_EPS, 1.0 - _U_EPS)
+
+
+def _conditional_copula_inverse(copula_type, w, u, param):
+    """
+    Inverse of the conditional copula distribution h(v | u) = dC(u, v)/du.
+
+    If ``u`` is the frequency uniform of a year and ``w`` is an independent
+    Uniform(0, 1) draw, then ``v = h^{-1}(w | u)`` is Uniform(0, 1) and the
+    pair (u, v) has the requested copula. Using ``v`` for a claim's severity
+    therefore keeps the severity marginal exactly equal to the specified
+    severity distribution while imposing the copula between the frequency
+    driver and each claim's severity.
+
+    :param copula_type: 'gaussian', 'frank', 'gumbel' or 'clayton'
+    :param w: independent uniforms, one per claim
+    :param u: frequency uniforms of each claim's year (same shape as w)
+    :param param: correlation (gaussian) or theta (archimedean families)
+    """
+    w = _clip_unit(np.asarray(w, dtype=float))
+    u = _clip_unit(np.asarray(u, dtype=float))
+
+    if copula_type == 'gaussian':
+        rho = param
+        std_normal = act.normal(0, 1)
+        z = rho * std_normal.ppf(u) + np.sqrt(1.0 - rho ** 2) * std_normal.ppf(w)
+        return _clip_unit(std_normal.cdf(z))
+
+    if copula_type == 'clayton':
+        theta = param
+        v = ((w ** (-theta / (1.0 + theta)) - 1.0) * u ** (-theta) + 1.0) ** (-1.0 / theta)
+        return _clip_unit(v)
+
+    if copula_type == 'frank':
+        theta = param
+        if theta == 0:
+            return w  # independence limit
+        v = -np.log1p(w * np.expm1(-theta) / (w + (1.0 - w) * np.exp(-theta * u))) / theta
+        return _clip_unit(v)
+
+    if copula_type == 'gumbel':
+        theta = param
+        if theta == 1:
+            return w  # independence
+        # h(v | u) has no closed-form inverse; it is increasing in v, so solve
+        # h(v | u) = w by vectorised bisection on log h.
+        x = -np.log(u)
+        log_w = np.log(w)
+        lo = np.full_like(w, _U_EPS)
+        hi = np.full_like(w, 1.0 - _U_EPS)
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            s = x ** theta + (-np.log(mid)) ** theta
+            log_h = (-s ** (1.0 / theta) + x + (theta - 1.0) * np.log(x)
+                     + (1.0 / theta - 1.0) * np.log(s))
+            below = log_h < log_w
+            lo = np.where(below, mid, lo)
+            hi = np.where(below, hi, mid)
+        return 0.5 * (lo + hi)
+
+    raise ValueError(
+        f"Unsupported copula_type '{copula_type}'. Choose from {_SUPPORTED_COPULAS}."
+    )
+
 
 class StochasticSimulator:
     _available_distributions = {
@@ -26,7 +97,22 @@ class StochasticSimulator:
         }
     def __init__(self, freq_dist, freq_params, sev_dist, sev_params,
                  num_sim=10000, keep_all=False, seed=1, correlation=None, copula_type=None, theta = 0):
+        """
+        Frequency-severity Monte Carlo simulator.
 
+        Dependence between frequency and severity:
+          * ``correlation`` only            -> Gaussian copula with that correlation
+          * ``copula_type='gaussian'``      -> Gaussian copula, uses ``correlation``
+          * ``copula_type`` in {'frank', 'gumbel', 'clayton'}
+                                            -> Archimedean copula, uses ``theta``
+                                               (``correlation`` is ignored)
+          * neither                         -> independent frequency and severity
+
+        ``seed`` may be an int, None, a ``numpy.random.SeedSequence`` or a
+        ``numpy.random.Generator``. Every random draw made by this object comes
+        from ``self.rng``, so two simulators built with the same integer seed
+        produce identical output.
+        """
         self.frequency_dist = self._validate_distribution(freq_dist)
         self.frequency_params = freq_params
         self.severity_dist = self._validate_distribution(sev_dist)
@@ -34,21 +120,54 @@ class StochasticSimulator:
         self.num_simulations = num_sim
         self.seed = seed
         self.correlation = correlation
-        self.copula_type = copula_type
+        self.copula_type = copula_type.lower() if isinstance(copula_type, str) else copula_type
         self.theta = theta
         self._keep_all = keep_all
-        rng = np.random.default_rng(seed)
+        self.rng = np.random.default_rng(seed)
+        self._results = None
+        self._all_simulations_data = None
+        self._validate_dependence()
 
         # Set up logging
         logging.basicConfig(level=logging.INFO)
         self.logger = logging.getLogger(__name__)
-    
+
     @classmethod
     def _validate_distribution(cls, dist_name):
         if dist_name in cls._available_distributions:
             return cls._available_distributions[dist_name]
         raise ValueError(f"Invalid distribution: {dist_name}")
-    
+
+    def _validate_dependence(self):
+        if self.copula_type is None:
+            if self.correlation is not None and not -1 <= self.correlation <= 1:
+                raise ValueError("correlation must lie in [-1, 1].")
+            return
+        if self.copula_type not in _SUPPORTED_COPULAS:
+            raise ValueError(
+                f"Unsupported copula_type '{self.copula_type}'. "
+                f"Choose from {_SUPPORTED_COPULAS}."
+            )
+        if self.copula_type == 'gaussian':
+            if self.correlation is None:
+                raise ValueError("copula_type='gaussian' requires a correlation value.")
+            if not -1 <= self.correlation <= 1:
+                raise ValueError("correlation must lie in [-1, 1].")
+        elif self.copula_type == 'clayton' and not self.theta > 0:
+            raise ValueError("Clayton copula requires theta > 0.")
+        elif self.copula_type == 'gumbel' and not self.theta >= 1:
+            raise ValueError("Gumbel copula requires theta >= 1.")
+
+    def _dependence_spec(self):
+        """Return (copula_type, parameter) or None for independence."""
+        if self.copula_type is None:
+            if self.correlation is None:
+                return None
+            return 'gaussian', self.correlation
+        if self.copula_type == 'gaussian':
+            return 'gaussian', self.correlation
+        return self.copula_type, self.theta
+
     def _read_corr_matrix(self, file_path):
         """
         Reads a correlation matrix from a CSV file and converts it into a NumPy array.
@@ -67,22 +186,6 @@ class StochasticSimulator:
         with open(file_path, 'r') as f:
             return json.load(f)
 
-    def _gen_copula(self):
-        ### Generate copula for frequency and severity
-        if self.copula_type == 'gaussian':
-            corr_matrix = np.array([[1, self.correlation], [self.correlation, 1]])
-            copula = GaussianCopula(corr_matrix)
-        elif self.copula_type == 'frank':
-            copula = FrankCopula(theta=self.theta)
-        elif self.copula_type == 'gumbel':
-            copula = GumbelCopula(theta=self.theta)
-        elif self.copula_type == 'clayton':
-            copula = ClaytonCopula(theta=self.theta)
-
-        u = copula.rvs(self.num_simulations)
-
-        return u[:, 0], u[:, 1]
-
     def _gen_cd_corr_percentile(self, corr_matrix, n):
         self.corr_matrix = corr_matrix
         random_var = []
@@ -92,17 +195,17 @@ class StochasticSimulator:
         L = np.linalg.cholesky(C)
 
         # Generate uncorrelated standard normal variables
-        Z = np.random.randn(n, self.num_simulations)
+        Z = self.rng.standard_normal((n, self.num_simulations))
 
         # Introduce correlation
         correlated_normals = L @ Z
 
         # Create marginal distribution percentiles, currently only the frozen class behave the same as scipy distributions
         for i in range(n):
-            random_var.append(act.normal(0, 1).cdf(correlated_normals[i,:]))
-        
+            random_var.append(_clip_unit(act.normal(0, 1).cdf(correlated_normals[i,:])))
+
         return random_var
-    
+
     @timing_decorator
     def gen_multivariate_corr_simulations(self, corr_matrix_file, dist_list_file, gen_marginal=False):
         """
@@ -122,7 +225,7 @@ class StochasticSimulator:
                 f"but {num_lobs} distributions were provided in the LoB file. "
                 f"Expected shape: ({num_lobs}, {num_lobs})"
             )
-        
+
         # Generate correlated percentiles
         correlated_percentiles = self._gen_cd_corr_percentile(corr_matrix, num_lobs)
 
@@ -132,13 +235,13 @@ class StochasticSimulator:
         for i, dist in enumerate(dist_list):
             dist_type = dist["dist_type"].lower()
             params = dist["dist_param"]
-            
+
             dist = self._validate_distribution(dist_type)
             try:
                 # Transform percentiles to target distribution values
                 simulation_results[i, :] = dist.ppf(correlated_percentiles[i], *params)
             except Exception as e:
-                self.logger.error(f"Error processing {dist['dist_name']}: {e}")
+                self.logger.error(f"Error processing {lob_names[i]}: {e}")
                 raise
 
         self._results = np.sum(simulation_results, axis=0)
@@ -147,81 +250,64 @@ class StochasticSimulator:
             self._all_simulations_data = simulation_results
 
         return self._results
-    
+
     @timing_decorator
     def gen_agg_simulations(self):
-        results = []
-        all_simulations_data = []  # Store data for the DataFrame
-        event_id = 0  # Overall event counter
+        """
+        Simulate ``num_sim`` years of aggregate losses S = X_1 + ... + X_N.
 
-        def simulate_annual_losses(results, i, num_events, severity_samples):
-            """ Helper function to record losses for a given year """
-            # self.logger.info(f"Simulation {i+1}/{self.num_simulations}")
-            nonlocal event_id
-            if num_events > 0:
-                total_loss = np.sum(severity_samples)
-                if self._keep_all:
-                    for yearly_event_id, severity in enumerate(severity_samples, start=1):
-                        event_id += 1
-                        all_simulations_data.append({
-                            'year': i + 1,
-                            'event_id': event_id,
-                            'yearly_event_id': yearly_event_id,
-                            'amount': severity
-                        })
-            else:
-                total_loss = 0
-            results.append(total_loss)
-        
-        # If correlation is introduced via copula
-        if self.correlation is not None and self.copula_type is not None:
-            u_freq, u_sev = self._gen_copula()
+        Each year i draws a frequency uniform U_i and N_i = F_N^{-1}(U_i). Under
+        independence every claim severity is an independent draw from F_X.
+        Under dependence each claim j in year i draws V_ij from the conditional
+        copula C(. | U_i) and X_ij = F_X^{-1}(V_ij); every V_ij is Uniform(0, 1),
+        so the severity marginal is exactly F_X, and (U_i, V_ij) follows the
+        chosen copula. Claims in the same year are conditionally independent
+        given U_i.
 
-            num_events_array = self.frequency_dist.ppf(u_freq, *self.frequency_params).astype(int)
+        Returns a NumPy array of annual aggregate losses.
+        """
+        n_years = self.num_simulations
+        freq = self.frequency_dist(*self.frequency_params)
+        sev = self.severity_dist(*self.severity_params)
+        dependence = self._dependence_spec()
 
-            for i in range(self.num_simulations):
-                num_events = num_events_array[i]
-                severity_samples = (self.severity_dist.ppf(np.random.uniform(size=num_events, low=u_sev[i], high=1), *self.severity_params)
-                                    if num_events > 0 else []
-                                    )
-                simulate_annual_losses(results, i, num_events, severity_samples)
+        if dependence is None:
+            num_events = np.asarray(freq.rvs(size=n_years, random_state=self.rng))
+        else:
+            u_freq = _clip_unit(self.rng.uniform(size=n_years))
+            num_events = np.asarray(freq.ppf(u_freq))
+        num_events = np.maximum(np.nan_to_num(num_events), 0).astype(int)
 
-        if self.correlation is not None and self.copula_type is None:
-            # Correlation matrix
-            C = np.array([[1, self.correlation],
-                        [self.correlation, 1]])
-            random_var = self._gen_cd_corr_percentile(C, 2)
+        total_events = int(num_events.sum())
+        year_index = np.repeat(np.arange(n_years), num_events)
 
-            freq_random_var, sev_random_var = random_var
+        if total_events == 0:
+            severities = np.zeros(0)
+        elif dependence is None:
+            severities = np.asarray(sev.rvs(size=total_events, random_state=self.rng), dtype=float)
+        else:
+            copula_type, param = dependence
+            w = self.rng.uniform(size=total_events)
+            v = _conditional_copula_inverse(copula_type, w, u_freq[year_index], param)
+            severities = np.asarray(sev.ppf(v), dtype=float)
 
-            num_events_array = self.frequency_dist.ppf(freq_random_var, *self.frequency_params).astype(int)
+        results = np.bincount(year_index, weights=severities, minlength=n_years).astype(float)
 
-            for i in range(self.num_simulations):
-            # Get number of events from frequency distribution
-                num_events = num_events_array[i]
-                severity_samples = (
-                    self.severity_dist.ppf(np.random.uniform(low=sev_random_var[i], high=1, size=num_events), *self.severity_params)
-                    if num_events > 0 else []
-                )
-                simulate_annual_losses(results, i, num_events, severity_samples)
-        
-        # If no correlation is introduced
-        if self.correlation is None and self.copula_type is None:
-
-            num_events_array = self.frequency_dist(*self.frequency_params).np_rvs(size=self.num_simulations)
-
-            for i in range(self.num_simulations):
-                # Get number of events from frequency distribution
-                num_events = num_events_array[i]
-                severity_samples = (self.severity_dist(*self.severity_params).np_rvs(size=num_events)
-                        if num_events > 0 else []
-                        )
-                simulate_annual_losses(results, i, num_events, severity_samples)
+        if self._keep_all:
+            first_event_of_year = np.repeat(np.cumsum(num_events) - num_events, num_events)
+            all_simulations_data = {
+                'year': year_index + 1,
+                'event_id': np.arange(1, total_events + 1),
+                'yearly_event_id': np.arange(total_events) - first_event_of_year + 1,
+                'amount': severities,
+            }
+        else:
+            all_simulations_data = []
 
         self._results = results
         self._all_simulations_data = all_simulations_data
         return self._results
-    
+
     @property
     def results(self):
         """Returns simulation results as a Pandas Series."""
@@ -328,8 +414,7 @@ class StochasticSimulator:
                 q: simulations_array[simulations_array > quantile_values[q]].mean() 
                 for q in quantiles
             }            
-            max_losses_per_year = df.groupby('year')['amount'].max().values
-            max_losses_per_year.sort()
+            max_losses_per_year = np.sort(df.groupby('year')['amount'].max().to_numpy())
             oep_values = {q: max_losses_per_year[int((q) * len(max_losses_per_year))] for q in quantiles}
         else:
             oep_values = None  # OEP cannot be computed without individual event data

@@ -71,7 +71,24 @@ claim_sim = ClaimSimulator(policies, random_seed=42)
 
 Optional arguments include \texttt{correlation}, \texttt{copula\_type},
 and \texttt{copula\_param} for introducing dependency between frequency
-and severity within each policy group.
+and severity within each policy group (see
+Chapter~\ref{chap:stochastic_simulator} for the dependence model).
+
+Set \texttt{scale\_frequency\_by\_exposure=True} to treat each policy's
+frequency parameters as annual and scale them by the policy's exposure
+in years, $(\texttt{end\_date} - \texttt{start\_date})/365.25$ days.
+Scaling applies to $\lambda$ for \texttt{poisson} and to $r$ for
+\texttt{negative binomial}; other frequency distributions raise an
+error. The default, \texttt{False}, keeps frequency parameters as
+given. \texttt{simulate\_claims} also checks that every
+\texttt{end\_date} is after its \texttt{start\_date}.
+
+\texttt{random\_seed} drives every random draw made by the object:
+claim counts, severities, incurred dates and development noise. Each
+policy group receives its own independent random stream, derived from
+the seed with \texttt{numpy.random.SeedSequence.spawn}, so groups are
+statistically independent and results are reproducible. The global
+NumPy random state is not used.
 
 \section{Simulating Claims}
 

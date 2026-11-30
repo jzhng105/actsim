@@ -238,10 +238,10 @@ The arguments are:
 | `sev_params` | tuple of parameters for severity distribution |
 | `num_sim` | number of simulation years/observations (default 10 000) |
 | `keep_all` | if `True`, stores individual event data for further analysis (e.g. OEP) |
-| `seed` | random seed for reproducibility |
-| `correlation` | optional linear correlation coefficient between frequency and severity |
+| `seed` | seed for the simulator's own `numpy.random.Generator` (the global NumPy state is not used) |
+| `correlation` | optional Gaussian-copula correlation between frequency and severity; used alone or with `copula_type='gaussian'` |
 | `copula_type` | optional copula (`gaussian`, `frank`, `gumbel`, `clayton`) used to model dependence |
-| `theta` | parameter for the chosen copula |
+| `theta` | parameter for the Archimedean copulas (`frank`, `gumbel`, `clayton`); `correlation` is not needed for these |
 
 
 ### 5.2. Running simulations
@@ -561,10 +561,6 @@ T = 1            # Duration of the exposure in years
 
 # Simulate claim occurrence dates using a seasonal NHPP
 claim_sim.simulate_dates_nhpp(lambda0, alpha, phase, T)
-
-# Shift claim dates so that the simulation aligns with calendar year starting from 2023
-start_year = 2023
-claim_sim.apply_shifted_dates(start_year)
 
 # Define base loss development factors (LDFs) by development month
 base_LDFs = {

@@ -45,21 +45,25 @@ The constructor arguments are summarised below.
 \texttt{sev\_params}   & Tuple of parameters for the severity distribution. \\
 \texttt{num\_sim}      & Number of simulation periods (default 10{,}000). \\
 \texttt{keep\_all}     & If \texttt{True}, retain individual event records. \\
-\texttt{seed}          & Random seed for reproducibility. \\
-\texttt{correlation}   & Optional linear correlation between $N$ and $X$. \\
-\texttt{copula\_type}  & Optional copula family. \\
-\texttt{theta}         & Copula dependence parameter. \\
+\texttt{seed}          & Seed for the simulator's random generator (int, \texttt{None},
+                         \texttt{SeedSequence} or \texttt{Generator}). \\
+\texttt{correlation}   & Gaussian-copula correlation between $N$ and $X$; used
+                         alone or with \texttt{copula\_type="gaussian"}. \\
+\texttt{copula\_type}  & Optional copula family: \texttt{gaussian}, \texttt{frank},
+                         \texttt{gumbel} or \texttt{clayton}. \\
+\texttt{theta}         & Archimedean copula parameter (Frank $\theta \neq 0$,
+                         Gumbel $\theta \ge 1$, Clayton $\theta > 0$). \\
 \bottomrule
 \end{tabular}
 \end{center}
 
 \section{Frequency--Severity Simulation}
 
-The primary method is \texttt{gen\_agg\_simulations()}, which loops over
-the requested number of simulation periods, draws a frequency from the
-frequency distribution, and then draws that many severities from the
-severity distribution. Aggregate losses are accumulated and stored in
-\texttt{results}.
+The primary method is \texttt{gen\_agg\_simulations()}. For each of the
+requested simulation periods it draws a claim count from the frequency
+distribution and then that many severities from the severity
+distribution. Sampling is vectorised across all periods. Aggregate
+losses are stored in \texttt{results}.
 
 \begin{lstlisting}[style=pythonstyle]
 simulator.gen_agg_simulations()
@@ -72,18 +76,41 @@ If \texttt{keep\_all=True}, individual event-level records are stored in
 
 \section{Dependency between Frequency and Severity}
 
+\subsection{Dependence Model}
+
+Dependence is imposed between the frequency driver of each period and
+the severity of every claim in that period. For period $i$ a uniform
+$U_i$ is drawn and $N_i = F_N^{-1}(U_i)$. For each claim $j$ in that
+period an independent uniform $W_{ij}$ is drawn and
+\[
+    V_{ij} = h^{-1}(W_{ij} \mid U_i), \qquad
+    X_{ij} = F_X^{-1}(V_{ij}),
+\]
+where $h(v \mid u) = \partial C(u, v) / \partial u$ is the conditional
+distribution of the chosen copula $C$. This construction has three
+properties:
+\begin{itemize}[leftmargin=*]
+    \item every $V_{ij}$ is Uniform$(0,1)$, so each severity has exactly
+          the specified marginal distribution $F_X$;
+    \item each pair $(U_i, V_{ij})$ has copula $C$;
+    \item claims in the same period are conditionally independent given
+          $U_i$, so they share a common dependence on the period's
+          frequency.
+\end{itemize}
+The inverse $h^{-1}$ is closed form for the Gaussian, Frank and Clayton
+copulas and is solved by bisection for the Gumbel copula.
+
 \subsection{Linear Correlation}
 
-When \texttt{correlation} is supplied without a copula, frequency and
-severity are correlated through a Cholesky factorisation of a $2 \times 2$
-correlation matrix:
+When \texttt{correlation} $= \rho$ is supplied without a copula, the
+Gaussian copula with correlation $\rho$ is used:
 \[
-    C = \begin{pmatrix} 1 & \rho \\ \rho & 1 \end{pmatrix},
-    \qquad C = L L^{\top}.
+    V_{ij} = \Phi\!\left(\rho\, \Phi^{-1}(U_i)
+             + \sqrt{1 - \rho^{2}}\, \Phi^{-1}(W_{ij})\right).
 \]
-Standard normal variates are transformed into uniform variates via the
-normal CDF, and these uniforms are then mapped through the inverse CDF of
-the target frequency and severity distributions.
+$\rho$ is the correlation of the latent normal variables, not the
+Pearson correlation between $N$ and $X$. Setting $\rho = 0$ reproduces
+independent simulation in distribution.
 
 \begin{lstlisting}[style=pythonstyle]
 simulator = StochasticSimulator(
@@ -99,8 +126,9 @@ simulator = StochasticSimulator(
 \subsection{Copula-Based Dependency}
 
 \actsim supports four copula families: Gaussian, Frank, Gumbel, and
-Clayton. Each is parametrised by a dependence parameter
-$\theta$ (or by a correlation matrix in the Gaussian case).
+Clayton. The Archimedean families are parametrised by \texttt{theta};
+the Gaussian copula uses \texttt{correlation}. For an Archimedean
+copula, \texttt{correlation} is not required and is ignored.
 
 \begin{lstlisting}[style=pythonstyle]
 simulator = StochasticSimulator(
@@ -109,14 +137,17 @@ simulator = StochasticSimulator(
     num_sim=10000,
     keep_all=True,
     seed=1234,
-    correlation=0.6,
     copula_type="frank",
     theta=0.6,
 )
 \end{lstlisting}
 
-The chosen copula generates pairs of dependent uniforms, which are then
-mapped to frequency and severity via the inverse CDFs.
+The chosen copula links each period's frequency uniform to each claim's
+severity uniform as described above. Because periods with more claims
+contribute more claims, the pooled claim-level severity sample is
+size-biased under dependence: its mean differs from $E[X]$ even though
+every individual $X_{ij}$ has marginal $F_X$. Likewise,
+$E[S] = E[N \, E[X \mid U]] \neq E[N]\,E[X]$ in general.
 
 \section{Multivariate Correlated Simulation}
 
@@ -224,9 +255,11 @@ metrics = simulator.analyze_results(all_simulations=gross_loss)
 
 \section{Reproducibility}
 
-All random draws inside \texttt{StochasticSimulator} are governed by the
-\texttt{seed} argument supplied at construction. Setting the seed to a
-fixed value guarantees that the same input produces the same output
-across runs, which is essential for validation and audit. The
+All random draws inside \texttt{StochasticSimulator} come from a single
+\texttt{numpy.random.Generator}, \texttt{simulator.rng}, created from the
+\texttt{seed} argument. The global NumPy random state is neither used
+nor modified. Two simulators built with the same integer seed and inputs
+produce identical output, which is essential for validation and audit.
+Repeated calls on the same simulator continue the generator's stream. The
 recommended practice is to record the seed alongside any results that
 are reported externally.

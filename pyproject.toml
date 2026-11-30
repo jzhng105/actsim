@@ -24,6 +24,13 @@ dependencies = [
     "pyyaml>=5.0"
 ]
 
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
 [project.urls]
 Homepage = "https://github.com/casact/actsim"
 Documentation = "https://github.com/casact/actsim/docs"

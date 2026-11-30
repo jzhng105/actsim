@@ -86,10 +86,19 @@ variance under independence is
 Both quantities should be matched (within sampling error) by simulation
 output for a sufficient number of simulations.
 
-When dependency is introduced via correlation or copulas, the simulated
-mean should remain close to $E[N] \cdot E[X]$ if the marginal
-distributions of $N$ and $X$ are unchanged. The variance, however,
-should change in a direction consistent with the imposed dependency.
+When dependency is introduced via correlation or copulas, the marginal
+distributions of $N$ and of each $X_{ij}$ are unchanged (see
+Chapter~\ref{chap:stochastic_simulator}). The aggregate mean, however,
+becomes $E[S] = E[N \, E[X \mid U]]$, which exceeds $E[N]\,E[X]$ under
+positive dependence. For the Gaussian copula with lognormal severity,
+$E[X \mid Z] = \exp(\mu + \sigma \rho Z + \sigma^{2}(1-\rho^{2})/2)$
+with $Z = \Phi^{-1}(U)$, so $E[S]$ can be computed exactly by
+one-dimensional quadrature over $Z$ and compared with the simulation.
+Setting $\rho = 0$ must reproduce the independent case.
+
+These checks, and others in this chapter, are implemented as automated
+tests in the \texttt{tests/} directory and can be run with
+\texttt{pytest}.
 
 \section{Claim Development Validation}
 
@@ -153,7 +162,8 @@ too small for the chain-ladder method to converge.
 \actsim runs are fully deterministic given a random seed. The same
 input (policy table, distributional specification, seed) produces the
 same output across runs. This guarantee is achieved by passing the seed
-through to \texttt{numpy}'s random number generator at construction.
+to a \texttt{numpy.random.Generator} at construction; the global NumPy
+random state is not used.
 
 To verify reproducibility:
 

@@ -101,10 +101,11 @@ StochasticSimulator(
 \texttt{sev\_params}   & Tuple of severity distribution parameters. \\
 \texttt{num\_sim}      & Number of simulations or number of years in catastrophe modelling. \\
 \texttt{keep\_all}     & If \texttt{True}, retain individual event records. \\
-\texttt{seed}          & Random seed. \\
-\texttt{correlation}   & Optional correlation between frequency and severity. \\
-\texttt{copula\_type}  & Optional copula family. \\
-\texttt{theta}         & Copula dependence parameter. \\
+\texttt{seed}          & Seed for the simulator's \texttt{numpy.random.Generator}. \\
+\texttt{correlation}   & Optional Gaussian-copula correlation between frequency and severity. \\
+\texttt{copula\_type}  & Optional copula family (\texttt{gaussian},
+                         \texttt{frank}, \texttt{gumbel}, \texttt{clayton}). \\
+\texttt{theta}         & Archimedean copula parameter. \\
 \bottomrule
 \end{longtable}
 
@@ -165,6 +166,7 @@ ClaimSimulator(
     correlation=None,
     copula_type=None,
     copula_param=0,
+    scale_frequency_by_exposure=False,
 )
 \end{lstlisting}
 
@@ -179,10 +181,15 @@ ClaimSimulator(
                          \texttt{sev\_params}, \texttt{start\_date},
                          and \texttt{end\_date}. The \texttt{freq\_params}
                          and \texttt{sev\_params} entries must be tuples. \\
-\texttt{random\_seed}   & Random seed. \\
-\texttt{correlation}    & Optional frequency--severity correlation. \\
-\texttt{copula\_type}   & Optional copula family. \\
-\texttt{copula\_param}  & Copula dependence parameter. \\
+\texttt{random\_seed}   & Seed for all random draws; each policy group gets an
+                         independent child stream. \\
+\texttt{correlation}    & Optional Gaussian-copula frequency--severity correlation. \\
+\texttt{copula\_type}   & Optional copula family (\texttt{gaussian},
+                         \texttt{frank}, \texttt{gumbel}, \texttt{clayton}). \\
+\texttt{copula\_param}  & Archimedean copula parameter (\texttt{theta}). \\
+\texttt{scale\_frequency\_by\_exposure} & If \texttt{True}, scale annual
+                         \texttt{poisson} / \texttt{negative binomial}
+                         frequency parameters by policy exposure in years. \\
 \bottomrule
 \end{longtable}
 
