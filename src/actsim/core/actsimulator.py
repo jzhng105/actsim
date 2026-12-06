@@ -4,7 +4,7 @@ import json
 import logging
 import matplotlib.pyplot as plt
 import seaborn as sns
-from actsim.utils.utils import timing_decorator
+from actsim.utils.utils import timing_decorator, tvar
 from actstats import actuarial as act
 # from functools import cached_property # consider adding cached property
 
@@ -363,10 +363,7 @@ class StochasticSimulator:
                 df = self.all_simulations
             simulations_array = df['amount'].values
             quantile_values = {q: np.percentile(simulations_array, q * 100) for q in quantiles}
-            tvar_values = {
-                q: simulations_array[simulations_array > quantile_values[q]].mean() 
-                for q in quantiles
-            }            
+            tvar_values = {q: tvar(simulations_array, q) for q in quantiles}
             max_losses_per_year = np.sort(df.groupby('year')['amount'].max().to_numpy())
             oep_values = {q: max_losses_per_year[int((q) * len(max_losses_per_year))] for q in quantiles}
         else:

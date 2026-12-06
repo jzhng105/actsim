@@ -59,15 +59,23 @@ print(metrics["VaR"])
 
 \section{Tail Value at Risk (TVaR)}
 
-The Tail Value at Risk, also known as the conditional tail expectation
-or expected shortfall, is the expected loss conditional on exceeding
-the corresponding VaR threshold:
+The Tail Value at Risk, also known as expected shortfall, is the
+average of $\mathrm{VaR}_u$ over all levels $u$ above $q$:
 \[
-    \mathrm{TVaR}_q(S) = \mathbb{E}\big[ S \mid S > \mathrm{VaR}_q(S) \big].
+    \mathrm{TVaR}_q(S) = \frac{1}{1-q} \int_q^1 \mathrm{VaR}_u(S)\, du .
 \]
+For a continuous loss distribution this equals the conditional tail
+expectation $\mathbb{E}[S \mid S > \mathrm{VaR}_q(S)]$. The two differ
+when $S$ has a probability mass at $\mathrm{VaR}_q$, which is common
+for layered losses: after a deductible, many periods have a loss of
+exactly zero. The conditional-expectation form then averages only the
+non-zero losses and returns the same value at every $q$ for which
+$\mathrm{VaR}_q = 0$; the integral form does not.
 
-In simulation, $\mathrm{TVaR}_q$ is estimated by averaging the
-simulated values that exceed the empirical $\mathrm{VaR}_q$.
+In simulation, with $n$ simulated values sorted in increasing order,
+$\mathrm{TVaR}_q$ is estimated as the average of the largest $n(1-q)$
+values, counting the boundary value fractionally when $n(1-q)$ is not a
+whole number.
 
 \begin{lstlisting}[style=pythonstyle]
 metrics = simulator.analyze_results(quantiles=[0.95, 0.99])
