@@ -3,7 +3,7 @@ import os
 import warnings
 from typing import Any, Dict
 import time
-import pkg_resources
+from importlib.resources import files
 
 class Config:
     def __init__(self, file_path: str = None):
@@ -17,7 +17,7 @@ class Config:
         if file_path is None:
             # Use the default config file from the package
             try:
-                file_path = pkg_resources.resource_filename('actsim', 'config.yaml')
+                file_path = str(files('actsim').joinpath('config.yaml'))
             except Exception as e:
                 warnings.warn(f"Could not find default config file: {e}")
                 file_path = "config.yaml"  # Fallback to local file
