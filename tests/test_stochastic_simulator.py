@@ -170,6 +170,7 @@ def test_archimedean_copula_does_not_need_correlation():
     {"copula_type": "gaussian"},
     {"copula_type": "clayton", "theta": 0.0},
     {"copula_type": "gumbel", "theta": 0.5},
+    {"copula_type": "frank", "theta": 0.0},
     {"correlation": 1.5},
 ])
 def test_invalid_dependence_raises(kw):

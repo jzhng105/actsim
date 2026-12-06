@@ -4,7 +4,6 @@ import json
 import logging
 import matplotlib.pyplot as plt
 import seaborn as sns
-from statsmodels.distributions.copula.api import FrankCopula
 from actsim.utils.utils import timing_decorator
 from actstats import actuarial as act
 # from functools import cached_property # consider adding cached property
@@ -81,7 +80,10 @@ class StochasticSimulator:
             z = rho * act.normal(0, 1).ppf(u) + np.sqrt(1 - rho ** 2) * act.normal(0, 1).ppf(w)
             v = act.normal(0, 1).cdf(z)
         elif self.copula_type == 'frank':
-            v = FrankCopula(theta=self.theta).ppfcond_2g1(w[:, None], u[:, None]).ravel()
+            if self.theta == 0:
+                raise ValueError("Frank copula requires theta != 0.")
+            theta = self.theta
+            v = -np.log1p(w * np.expm1(-theta) / (w + (1 - w) * np.exp(-theta * u))) / theta
         elif self.copula_type == 'gumbel':
             # No closed form: solve h(v | u) = w by bisection on log h (h increases in v)
             if self.theta < 1:
