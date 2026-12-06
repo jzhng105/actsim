@@ -89,12 +89,25 @@ output for a sufficient number of simulations.
 When dependency is introduced via correlation or copulas, the marginal
 distributions of $N$ and of each $X_{ij}$ are unchanged (see
 Chapter~\ref{chap:stochastic_simulator}). The aggregate mean, however,
-becomes $E[S] = E[N \, E[X \mid U]]$, which exceeds $E[N]\,E[X]$ under
-positive dependence. For the Gaussian copula with lognormal severity,
+becomes
+\[
+    E[S] = E\big[N \, E[X \mid U]\big]
+         = E[N]\,E[X] + \mathrm{Cov}\big(N, E[X \mid U]\big),
+\]
+using $E\big[E[X \mid U]\big] = E[X]$. The covariance term is positive
+under positive dependence, negative under negative dependence and zero
+under independence, so $E[S] = E[N]\,E[X]$ holds only in the
+independent case. For the Gaussian copula with lognormal severity,
 $E[X \mid Z] = \exp(\mu + \sigma \rho Z + \sigma^{2}(1-\rho^{2})/2)$
-with $Z = \Phi^{-1}(U)$, so $E[S]$ can be computed exactly by
-one-dimensional quadrature over $Z$ and compared with the simulation.
-Setting $\rho = 0$ must reproduce the independent case.
+with $Z = \Phi^{-1}(U)$, and $N = k$ exactly when
+$Z \in (a_k, b_k] = (\Phi^{-1}(F_N(k-1)), \Phi^{-1}(F_N(k))]$. This
+gives the closed form
+\[
+    E[S] = E[X] \sum_{k \ge 0} k \,\big[\Phi(b_k - \sigma\rho)
+           - \Phi(a_k - \sigma\rho)\big],
+\]
+against which the simulation can be compared. Setting $\rho = 0$ must
+reproduce the independent case.
 
 These checks, and others in this chapter, are implemented as automated
 tests in the \texttt{tests/} directory and can be run with

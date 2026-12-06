@@ -15,27 +15,17 @@ class ClaimSimulator:
         copula_param: float = 0,
         scale_frequency_by_exposure: bool = False
     ):
-        """
-        Policy-level synthetic claim simulator.
-
-        :param random_seed: seed for every random draw made by this object
-            (claim counts, severities, incurred dates and development noise).
-            The global NumPy random state is neither used nor modified.
-        :param scale_frequency_by_exposure: if True, each policy's frequency
-            parameters are treated as annual and scaled by the policy's exposure
-            in years, (end_date - start_date).days / 365.25. Supported for
-            'poisson' (lambda scaled) and 'negative binomial' (r scaled).
-        """
         self.policies = policies_df.copy()   
         self.keep_all = True     
         self.seed = random_seed
-        # One SeedSequence drives everything: this object's own generator and
-        # an independent child stream for each policy group simulated.
+        # One seed drives this object's generator and an independent stream per policy group
         self._seed_seq = np.random.SeedSequence(random_seed)
         self.rng = np.random.default_rng(self._seed_seq)
         self.correlation = correlation
         self.copula_type = copula_type
         self.copula_param = copula_param
+        # If True, poisson / negative binomial frequency parameters are treated as annual
+        # and scaled by each policy's exposure in years ((end_date - start_date).days / 365.25)
         self.scale_frequency_by_exposure = scale_frequency_by_exposure
         self.claim_data = None
         self._validate_inputs()
@@ -116,24 +106,22 @@ class ClaimSimulator:
             f"'negative binomial' frequency, not '{freq_dist}'."
         )
 
-    def group_policies(self, policies=None, freq_params_col='freq_params'):
+    def group_policies(self, policies=None):
         policies = self.policies if policies is None else policies
-        return policies.groupby(['freq_dist', 'sev_dist', freq_params_col, 'sev_params'], sort=False)
+        return policies.groupby(['freq_dist', 'sev_dist', 'freq_params', 'sev_params'], sort=False)
 
     def simulate_claims(self):
         self._prepare_policy_dates()
 
         policies = self.policies.copy()
         if self.scale_frequency_by_exposure:
-            policies['_effective_freq_params'] = [
+            policies['freq_params'] = [
                 self._scale_freq_params(d, p, e)
                 for d, p, e in zip(policies['freq_dist'], policies['freq_params'],
                                    policies['_exposure_years'])
             ]
-        else:
-            policies['_effective_freq_params'] = policies['freq_params']
 
-        grouped_policies = self.group_policies(policies, '_effective_freq_params')
+        grouped_policies = self.group_policies(policies)
         # Independent, reproducible random stream for every group
         group_seeds = self._seed_seq.spawn(grouped_policies.ngroups)
         simulated_claims = []
@@ -201,20 +189,24 @@ class ClaimSimulator:
         if self.claim_data is None or self.claim_data.empty:
             raise RuntimeError("Call simulate_claims() before simulate_dates_nhpp().")
 
-        nhpp = act.nonhomogeneous_poisson(lambda0, alpha, phase, T).dist
+        nhpp = act.nonhomogeneous_poisson(lambda0, alpha, phase, T)
 
-        # One NHPP event time per claim by inverting the normalised cumulative
-        # intensity (same as nhpp.rvs(n_events=1)), drawn from self.rng.
-        u = self.rng.uniform(size=len(self.claim_data))
-        frac = np.interp(u, nhpp.F, nhpp.t_grid)
+        def _assign_dates(row: pd.Series) -> pd.Timestamp:
+            policy_start = pd.Timestamp(row["start_date"])
+            policy_end = pd.Timestamp(row["end_date"])
 
-        policy_start = pd.to_datetime(self.claim_data["start_date"])
-        policy_end = pd.to_datetime(self.claim_data["end_date"])
-        policy_duration = (policy_end - policy_start).dt.days.to_numpy()
-        claim_date = policy_start + pd.to_timedelta(frac * policy_duration, unit="D")
+            # Draw a fraction in [0, 1] from the NHPP and scale to the policy window
+            # (inverse of the NHPP's normalised cumulative intensity, drawn from self.rng)
+            frac = np.interp(self.rng.uniform(), nhpp.F, nhpp.t_grid)
+            policy_duration = (policy_end - policy_start).days
+            claim_date = policy_start + pd.Timedelta(days=frac * policy_duration)
 
-        # Clamp to policy window (defensive)
-        self.claim_data["incurred_date"] = claim_date.clip(lower=policy_start, upper=policy_end)
+            # Clamp to policy window (defensive)
+            return max(policy_start, min(claim_date, policy_end))
+
+        self.claim_data["incurred_date"] = self.claim_data.apply(
+            _assign_dates, axis=1
+        )
         self.claim_data["incurred_date"] = self.claim_data["incurred_date"].astype(
             "datetime64[s]"
         )
@@ -236,8 +228,7 @@ class ClaimSimulator:
             incurred_date = pd.to_datetime(claim['incurred_date'])
             accident_year = incurred_date.year
 
-            noise = self.rng.normal(1, volatility, size=len(base_LDFs))
-            unique_LDFs = {dev: ldf * z for (dev, ldf), z in zip(base_LDFs.items(), noise)}
+            unique_LDFs = {dev: ldf * self.rng.normal(1, volatility) for dev, ldf in base_LDFs.items()}
             cdf = {}
             cumulative = cumulative_factor
             for dev in sorted(unique_LDFs.keys(), reverse=True):

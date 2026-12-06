@@ -10,7 +10,7 @@ from scipy import stats
 from statsmodels.distributions.copula.api import (
     ClaytonCopula, FrankCopula, GumbelCopula)
 
-from actsim.core.actsimulator import StochasticSimulator, _conditional_copula_inverse
+from actsim.core.actsimulator import StochasticSimulator
 
 LAM, MU, SIGMA = 10.0, 0.0, 0.5
 EX = np.exp(MU + SIGMA ** 2 / 2)
@@ -74,7 +74,7 @@ def test_multivariate_is_reproducible(tmp_path):
 
 def test_independent_aggregate_moments():
     n = 100_000
-    s = make_sim(n=n, keep_all=False).gen_agg_simulations()
+    s = np.asarray(make_sim(n=n, keep_all=False).gen_agg_simulations())
     mean, var = LAM * EX, LAM * EX2          # compound Poisson: Var(S) = lambda E[X^2]
     assert abs(s.mean() - mean) < 4 * np.sqrt(var / n)
     assert abs(s.var() / var - 1) < 0.03
@@ -112,23 +112,26 @@ def test_zero_correlation_reproduces_independence():
     ("clayton", 2.0, ClaytonCopula(2.0).tau()),
 ])
 def test_conditional_copula_sampler(copula_type, param, tau):
-    """v = h^{-1}(w | u) must be Uniform(0,1) and (u, v) must have the copula's tau."""
-    rng = np.random.default_rng(7)
-    u, w = rng.uniform(size=(2, 20_000))
-    v = _conditional_copula_inverse(copula_type, w, u, param)
+    """_gen_copula: v = h^{-1}(w | u) must be Uniform(0,1) and (u, v) must have the copula's tau."""
+    kw = {"correlation": param} if copula_type == "gaussian" else {"theta": param}
+    sim = make_sim(copula_type=copula_type, **kw)
+    u = np.random.default_rng(7).uniform(size=20_000)
+    v = np.concatenate(sim._gen_copula(u, np.ones(20_000, dtype=int)))   # one claim per year
     assert stats.kstest(v, "uniform").pvalue > 1e-3
     assert abs(stats.kendalltau(u, v).statistic - tau) < 0.02
 
 
 def test_gaussian_dependence_matches_exact_mean():
-    """E[S] = E[N(Z) * E[X | Z]] with E[X | Z] = exp(mu + sigma rho Z + sigma^2 (1-rho^2)/2)."""
+    """Closed form: E[S] = E[N(Z) E[X | Z]] = E[X] * sum_k k [Phi(b_k - c) - Phi(a_k - c)],
+    with c = sigma * rho and (a_k, b_k] = (Phi^-1(F_N(k-1)), Phi^-1(F_N(k))] the Z-range giving N = k."""
     rho, n = 0.6, 100_000
-    z, wts = np.polynomial.hermite_e.hermegauss(200)
-    wts = wts / wts.sum()
-    n_of_z = stats.poisson.ppf(np.clip(stats.norm.cdf(z), 1e-15, 1 - 1e-15), LAM)
-    exact = np.sum(wts * n_of_z * np.exp(MU + SIGMA * rho * z + SIGMA ** 2 * (1 - rho ** 2) / 2))
+    k = np.arange(0, 200)
+    a = stats.norm.ppf(stats.poisson.cdf(k - 1, LAM))
+    b = stats.norm.ppf(stats.poisson.cdf(k, LAM))
+    c = SIGMA * rho
+    exact = EX * np.sum(k * (stats.norm.cdf(b - c) - stats.norm.cdf(a - c)))
 
-    s = make_sim(n=n, keep_all=False, correlation=rho).gen_agg_simulations()
+    s = np.asarray(make_sim(n=n, keep_all=False, correlation=rho).gen_agg_simulations())
     assert exact > LAM * EX                      # dependence raises the mean
     assert abs(s.mean() - exact) < 4 * s.std() / np.sqrt(n)
 
@@ -157,8 +160,8 @@ def test_dependence_direction(kw, sign):
 
 def test_archimedean_copula_does_not_need_correlation():
     """Regression: an Archimedean copula was silently ignored unless correlation was set."""
-    indep = make_sim(n=50_000, keep_all=False).gen_agg_simulations().mean()
-    frank = make_sim(n=50_000, keep_all=False, copula_type="frank", theta=8.0).gen_agg_simulations().mean()
+    indep = np.mean(make_sim(n=50_000, keep_all=False).gen_agg_simulations())
+    frank = np.mean(make_sim(n=50_000, keep_all=False, copula_type="frank", theta=8.0).gen_agg_simulations())
     assert frank > indep * 1.05
 
 
@@ -171,4 +174,4 @@ def test_archimedean_copula_does_not_need_correlation():
 ])
 def test_invalid_dependence_raises(kw):
     with pytest.raises(ValueError):
-        make_sim(n=10, **kw)
+        make_sim(n=10, **kw).gen_agg_simulations()
