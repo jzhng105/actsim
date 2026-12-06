@@ -102,11 +102,24 @@ copulas and is solved by bisection for the Gumbel copula.
 \subsection{Linear Correlation}
 
 When \texttt{correlation} $= \rho$ is supplied without a copula, the
-Gaussian copula with correlation $\rho$ is used:
+Gaussian copula with correlation $\rho$ is used. The standard normals
+$Z_i = \Phi^{-1}(U_i)$ of the period and $\varepsilon_{ij} = \Phi^{-1}(W_{ij})$
+of the claim are correlated through a Cholesky factorisation of a
+$2 \times 2$ correlation matrix:
 \[
-    V_{ij} = \Phi\!\left(\rho\, \Phi^{-1}(U_i)
-             + \sqrt{1 - \rho^{2}}\, \Phi^{-1}(W_{ij})\right).
+    C = \begin{pmatrix} 1 & \rho \\ \rho & 1 \end{pmatrix} = L L^{\top},
+    \qquad
+    L = \begin{pmatrix} 1 & 0 \\ \rho & \sqrt{1 - \rho^{2}} \end{pmatrix},
 \]
+\[
+    L \begin{pmatrix} Z_i \\ \varepsilon_{ij} \end{pmatrix}
+    = \begin{pmatrix} Z_i \\ \rho Z_i + \sqrt{1-\rho^{2}}\,\varepsilon_{ij} \end{pmatrix},
+    \qquad
+    V_{ij} = \Phi\!\left(\rho\, Z_i + \sqrt{1 - \rho^{2}}\, \varepsilon_{ij}\right).
+\]
+The period's normal $Z_i$ is shared by all of its claims, while each
+claim has its own $\varepsilon_{ij}$. $\rho$ must lie strictly between
+$-1$ and $1$ for $C$ to be positive definite.
 $\rho$ is the correlation of the latent normal variables, not the
 Pearson correlation between $N$ and $X$. Setting $\rho = 0$ reproduces
 independent simulation in distribution.

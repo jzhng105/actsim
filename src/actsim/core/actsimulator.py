@@ -75,10 +75,18 @@ class StochasticSimulator:
 
         if self.copula_type in (None, 'gaussian'):
             rho = self.correlation
-            if rho is None or not -1 <= rho <= 1:
-                raise ValueError("Gaussian dependence requires a correlation in [-1, 1].")
-            z = rho * act.normal(0, 1).ppf(u) + np.sqrt(1 - rho ** 2) * act.normal(0, 1).ppf(w)
-            v = act.normal(0, 1).cdf(z)
+            if rho is None or not -1 < rho < 1:
+                raise ValueError("Gaussian dependence requires a correlation in (-1, 1).")
+            # Correlation matrix between the year's frequency normal and each claim's severity normal
+            C = np.array([[1, rho],
+                          [rho, 1]])
+            # Cholesky decomposition
+            L = np.linalg.cholesky(C)
+            # Row 0: the year's normal (repeated per claim); row 1: each claim's own independent normal
+            Z = np.vstack([act.normal(0, 1).ppf(u), act.normal(0, 1).ppf(w)])
+            # Introduce correlation; row 1 = rho * Z[0] + sqrt(1 - rho^2) * Z[1]
+            correlated_normals = L @ Z
+            v = act.normal(0, 1).cdf(correlated_normals[1, :])
         elif self.copula_type == 'frank':
             if self.theta == 0:
                 raise ValueError("Frank copula requires theta != 0.")
