@@ -224,10 +224,15 @@ class StochasticSimulator:
                 simulate_annual_losses(results, i, num_events, severity_samples)
 
         if self.correlation is not None and self.copula_type is None:
-            # Linear correlation: Gaussian copula between frequency and each claim's severity
-            freq_random_var = self.rng.uniform(size=self.num_simulations)
+            # Correlation matrix
+            C = np.array([[1, self.correlation],
+                        [self.correlation, 1]])
+            random_var = self._gen_cd_corr_percentile(C, 2)
+
+            freq_random_var, _ = random_var  # one pair per year: only the frequency half is used
 
             num_events_array = self.frequency_dist.ppf(freq_random_var, *self.frequency_params).astype(int)
+            # One severity uniform per claim, correlated with its year's frequency through the same C
             sev_random_var = self._gen_copula(freq_random_var, num_events_array)
 
             for i in range(self.num_simulations):
