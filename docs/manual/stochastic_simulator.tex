@@ -203,8 +203,16 @@ print(f"99.2% percentile: {p99_2:,.2f}")
 \subsection{Risk Metrics}
 
 The \texttt{analyze\_results} method computes a table of VaR, TVaR, OEP,
-and AEP at user-specified quantiles. OEP is only available when
-\texttt{keep\_all=True}.
+and AEP at user-specified quantiles. VaR, TVaR and AEP are measures of
+the annual aggregate loss (AEP equals VaR, since each simulation period
+is one year); OEP is a measure of the largest single loss in a year.
+Years with no losses count as zero. OEP needs event-level data
+(\texttt{keep\_all=True}) and is \texttt{NaN} otherwise. Passing
+\texttt{all\_simulations}, a DataFrame with \texttt{year} and
+\texttt{amount} columns, computes the same metrics on those losses,
+for example after deductibles and limits. The TVaR estimator is
+\texttt{actsim.core.risk\_metrics.tvar}
+(Chapter~\ref{chap:risk_metrics}).
 
 \begin{lstlisting}[style=pythonstyle]
 metrics = simulator.analyze_results(

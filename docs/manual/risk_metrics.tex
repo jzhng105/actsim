@@ -112,9 +112,12 @@ $M$ is the maximum single-event loss in a year,
     \mathrm{OEP}_q = \inf \{ m : F_M(m) \geq q \}.
 \]
 
+A year with no events has $M = 0$ and is included in the estimate.
 OEP requires event-level data and therefore can only be computed when
-the simulator is run with \texttt{keep\_all=True}. In that case
-\texttt{analyze\_results} returns OEP alongside the other metrics:
+the simulator is run with \texttt{keep\_all=True}, or when event-level
+losses are passed through \texttt{all\_simulations}. Otherwise the
+\texttt{oep} column is \texttt{NaN}; VaR, TVaR and AEP are always
+returned, since they need only the annual aggregate losses.
 
 \begin{lstlisting}[style=pythonstyle]
 simulator = StochasticSimulator(

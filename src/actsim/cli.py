@@ -69,7 +69,7 @@ def _write_or_print_df(df: pd.DataFrame, output: Path | None, label: str = "rows
 
 def _tvar(values: np.ndarray, q: float) -> float:
     """Tail Value-at-Risk: average of the worst (1 - q) share of outcomes."""
-    from .utils.utils import tvar
+    from .core.risk_metrics import tvar
 
     return tvar(values, q)
 

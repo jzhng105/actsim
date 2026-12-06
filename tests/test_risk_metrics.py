@@ -5,7 +5,7 @@ from scipy import stats
 
 from actsim import StochasticSimulator
 from actsim.cli import _tvar as cli_tvar
-from actsim.utils.utils import tvar
+from actsim.core.risk_metrics import tvar
 
 
 def test_hand_worked_examples():
@@ -74,3 +74,68 @@ def test_analyze_results_layered_losses():
         assert out.loc[q, "VaR"] == 0
         assert out.loc[q, "TVaR"] == pytest.approx(losses.mean() / (1 - q), abs=0.01)
     assert out["TVaR"].is_monotonic_increasing
+
+
+# --------------------------------------------------------------------------- #
+#  analyze_results                                                             #
+# --------------------------------------------------------------------------- #
+
+def _sim(keep_all, freq=10.0, n=5_000):
+    sim = StochasticSimulator("poisson", (freq,), "lognormal", (0.0, 0.5), n, keep_all, 99)
+    sim.gen_agg_simulations()
+    return sim
+
+
+def test_var_and_tvar_are_of_the_annual_aggregate_loss():
+    """Regression: VaR/TVaR used to be computed over individual claims."""
+    sim = _sim(keep_all=True)
+    agg = np.asarray(sim.results)
+    qs = [0.5, 0.9, 0.99]
+    out = sim.analyze_results(quantiles=qs)
+    for q in qs:
+        assert out.loc[q, "VaR"] == pytest.approx(np.percentile(agg, q * 100), abs=0.01)
+        assert out.loc[q, "TVaR"] == pytest.approx(tvar(agg, q), abs=0.01)
+    assert out["VaR"].equals(out["aep"])
+
+
+def test_keep_all_false_runs_and_matches_keep_all_true():
+    """Regression: keep_all=False raised NameError."""
+    qs = [0.5, 0.95]
+    without = _sim(keep_all=False).analyze_results(quantiles=qs)
+    with_events = _sim(keep_all=True).analyze_results(quantiles=qs)
+    for col in ("VaR", "TVaR", "aep"):
+        assert without[col].equals(with_events[col])
+    assert without["oep"].isna().all()
+    assert with_events["oep"].notna().all()
+
+
+def test_years_without_losses_count_as_zero():
+    """With Poisson(0.5) about 61% of years have no claim; they must be included."""
+    sim = _sim(keep_all=True, freq=0.5, n=20_000)
+    out = sim.analyze_results(quantiles=[0.5, 0.6, 0.99])
+    assert out.loc[0.5, "VaR"] == 0 and out.loc[0.5, "oep"] == 0
+    assert out.loc[0.99, "aep"] == pytest.approx(np.percentile(np.asarray(sim.results), 99), abs=0.01)
+
+    events = sim.all_simulations
+    layered = events.assign(amount=events["amount"].clip(upper=1.0))
+    out2 = sim.analyze_results(quantiles=[0.5], all_simulations=layered)
+    assert out2.loc[0.5, "VaR"] == 0
+
+
+def test_after_multivariate_simulation(tmp_path):
+    corr = tmp_path / "corr.csv"
+    corr.write_text("m,A,B\nA,1,0.5\nB,0.5,1\n")
+    dists = tmp_path / "dists.json"
+    dists.write_text('[{"dist_name":"A","dist_type":"gamma","dist_param":[2,1]},'
+                     '{"dist_name":"B","dist_type":"lognormal","dist_param":[0,1]}]')
+    sim = StochasticSimulator("poisson", (1,), "normal", (0, 1), 5_000, True, 4)
+    agg = sim.gen_multivariate_corr_simulations(corr, dists, gen_marginal=True)
+    out = sim.analyze_results(quantiles=[0.9])
+    assert out.loc[0.9, "VaR"] == pytest.approx(np.percentile(agg, 90), abs=0.01)
+    assert out["oep"].isna().all()
+
+
+def test_all_simulations_missing_columns_raises():
+    sim = _sim(keep_all=True, n=100)
+    with pytest.raises(ValueError, match="missing columns"):
+        sim.analyze_results(all_simulations=sim.all_simulations.drop(columns="year"))

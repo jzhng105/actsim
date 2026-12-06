@@ -4,7 +4,8 @@ import json
 import logging
 import matplotlib.pyplot as plt
 import seaborn as sns
-from actsim.utils.utils import timing_decorator, tvar
+from actsim.utils.utils import timing_decorator
+from actsim.core.risk_metrics import tvar
 from actstats import actuarial as act
 # from functools import cached_property # consider adding cached property
 
@@ -351,24 +352,45 @@ class StochasticSimulator:
         plt.show()
 
     def analyze_results(self, quantiles=[0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99], **kwargs):
-        """Compute quantiles, OEP, and AEP from simulation results."""
+        """
+        Risk metrics of the annual aggregate loss, at each quantile level q:
+          VaR  - q-quantile of the annual aggregate loss
+          TVaR - average of the worst (1 - q) share of annual aggregate losses
+          oep  - q-quantile of the largest single loss in a year; needs event-level
+                 data (keep_all=True or all_simulations), otherwise NaN
+          aep  - q-quantile of the annual aggregate loss (equal to VaR, as each
+                 simulation period is one year)
+
+        all_simulations: optional DataFrame with 'year' and 'amount' columns, e.g.
+        losses after deductibles and limits, analysed instead of the simulated losses.
+        Years with no losses count as zero.
+        """
         all_simulations = kwargs.get('all_simulations', None)
-        results = all_simulations.groupby('year')['amount'].sum().reset_index()['amount'] if all_simulations is not None else self.results
-        
-        # Compute Quantile (VaR), TVaR, and OEP (Occurrence Exceedance Probability)
-        if self._keep_all:
-            if all_simulations is not None:
-                df = all_simulations
-            else:
-                df = self.all_simulations
-            simulations_array = df['amount'].values
-            quantile_values = {q: np.percentile(simulations_array, q * 100) for q in quantiles}
-            tvar_values = {q: tvar(simulations_array, q) for q in quantiles}
-            max_losses_per_year = np.sort(df.groupby('year')['amount'].max().to_numpy())
-            oep_values = {q: max_losses_per_year[int((q) * len(max_losses_per_year))] for q in quantiles}
+        if all_simulations is not None:
+            df = all_simulations
+        elif self._keep_all and not isinstance(self._all_simulations_data, np.ndarray):
+            df = self.all_simulations  # event-level data from gen_agg_simulations
         else:
-            oep_values = None  # OEP cannot be computed without individual event data
-        
+            df = None  # no event-level data (keep_all=False, or multivariate simulation)
+
+        if df is not None:
+            missing = {'year', 'amount'} - set(df.columns)
+            if missing:
+                raise ValueError(f"all_simulations is missing columns: {sorted(missing)}")
+            # Every simulated year, including years with no losses (counted as zero)
+            last_year = max(self.num_simulations, int(df['year'].max()) if len(df) else 0)
+            years = pd.RangeIndex(1, last_year + 1)
+            results = df.groupby('year')['amount'].sum().reindex(years, fill_value=0).to_numpy()
+            max_losses_per_year = df.groupby('year')['amount'].max().reindex(years, fill_value=0).to_numpy()
+            oep_values = {q: np.percentile(max_losses_per_year, q * 100) for q in quantiles}
+        else:
+            results = np.asarray(self.results)
+            oep_values = {q: np.nan for q in quantiles}  # OEP cannot be computed without individual event data
+
+        # Compute Quantile (VaR) and TVaR of the annual aggregate loss
+        quantile_values = {q: np.percentile(results, q * 100) for q in quantiles}
+        tvar_values = {q: tvar(results, q) for q in quantiles}
+
         # Compute AEP (Aggregate Exceedance Probability)
         aep_values = {q: np.percentile(results, q * 100) for q in quantiles}
         
